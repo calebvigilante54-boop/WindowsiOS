@@ -296,13 +296,14 @@ def build_bootable_installer_iso():
     if ISO_PATH.exists():
         ISO_PATH.unlink()
     run([
-        "hdiutil", "makehybrid",
+        "xorriso", "-as", "mkisofs",
         "-o", ISO_PATH,
-        "-iso", "-joliet", "-udf",
-        "-default-volume-name", "WIN11ARM64",
-        "-eltorito-boot", "efi/microsoft/boot/efisys.bin",
+        "-iso-level", "3",
+        "-udf",
+        "-V", "WIN11ARM64",
+        "-eltorito-alt-boot",
+        "-e", "efi/microsoft/boot/efisys.bin",
         "-no-emul-boot",
-        "-eltorito-platform", "efi",
         ISO_ROOT,
     ])
 
@@ -310,7 +311,7 @@ def build_bootable_installer_iso():
         raise RuntimeError(f"Installer ISO was not created or is unexpectedly small: {ISO_PATH}")
     with ISO_PATH.open("rb") as iso:
         iso.seek(32768)
-        if iso.read(5) != b"\x01CD001":
+        if iso.read(6) != b"\x01CD001":
             raise RuntimeError(f"Output is not a valid ISO 9660 image: {ISO_PATH}")
         has_efi_boot_record = False
         for sector in range(16, 64):
