@@ -299,7 +299,6 @@ def build_bootable_installer_iso():
         "xorriso", "-as", "mkisofs",
         "-o", ISO_PATH,
         "-iso-level", "3",
-        "-udf",
         "-V", "WIN11ARM64",
         "-eltorito-alt-boot",
         "-e", "efi/microsoft/boot/efisys.bin",
@@ -318,7 +317,8 @@ def build_bootable_installer_iso():
             iso.seek(sector * 2048)
             descriptor = iso.read(2048)
             if (
-                descriptor[1:6] == b"CD001"
+                descriptor[0] == 0
+                and descriptor[1:6] == b"CD001"
                 and b"EL TORITO SPECIFICATION" in descriptor[7:39]
             ):
                 has_efi_boot_record = True
