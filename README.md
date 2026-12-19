@@ -215,24 +215,34 @@ Windows 11 24H2 refuses FDT/DeviceTree boot and demands a compliant ServerReady/
 make -j8 all ios-lib test-core
 ```
 
-### 2. Provision & Optimize Featherweight Windows 11 24H2 ARM64 Image
+### 2. Provision Windows 11 24H2 ARM64 Image
 ```bash
 # Unattended WinPE DISM + NetKVM injection + BCDBOOT UEFI NVRAM provisioning -> work/windows11.img + work/vars.fd
 /opt/homebrew/bin/python3 scripts/provision_windows_arm64.py
 
-# Offline WinPE DISM bloat removal + SeRestorePrivilege registry hive surgery -> work/windows11_lite.img (1.46 GB idle RAM)
-/opt/homebrew/bin/python3 scripts/optimize_windows_lite.py
-
-# Pack into fast zero-skipping sparse container for iOS transfer -> work/windows11.hvsparse
-./build/hvsparse pack work/windows11_lite.img work/windows11.hvsparse
+# Pack the provisioned image for iOS transfer; this keeps Defender, Windows Update, and SmartScreen enabled
+./build/hvsparse pack work/windows11.img work/windows11.hvsparse
 ```
+
+The optional `scripts/optimize_windows_lite.py` path disables Windows security
+and update features to reduce memory use; it is not used by the default build.
+
+### Build the three VM files with GitHub Actions
+
+Make this repository private before running **Actions → Build Windows VM files
+→ Run workflow**. Add `WINDOWS_ESD_URL` as a repository secret with a direct
+HTTPS URL to your licensed Windows 11 24H2 ARM64 ESD. Optionally add
+`WINDOWS_ESD_SHA256` to verify the download. The workflow provisions the image
+without running the security-reducing lite optimizer and uploads a short-lived
+artifact containing `windows11.hvsparse`, `code.fd`, and `vars.fd`. It does not
+commit Windows media or generated VM files to the repository.
 
 ### 3. Run Locally on macOS (`build/winvm`)
 ```bash
 HV_OAUTH_BRIDGE=1 ./build/winvm \
   --cpus 4 --ram 4608 \
   --bios work/code.fd --vars work/vars.fd \
-  --disk work/windows11_lite.img
+  --disk work/windows11.img
 ```
 
 ### 4. Build, Install & Launch on Physical iOS 26/27 TXM Hardware (iPhone Duo)
