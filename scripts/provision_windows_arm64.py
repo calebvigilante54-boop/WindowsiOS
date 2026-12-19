@@ -22,6 +22,8 @@ INST_IMG = WORK / "installer_v4.img"
 WIN_IMG = WORK / "windows11.img"
 CODE_FD = WORK / "code.fd"
 VARS_FD = WORK / "vars.fd"
+ISO_ROOT = WORK / "windows11_iso"
+ISO_PATH = WORK / "windows11_arm64_installer.iso"
 
 STARTNET_CMD = r"""@echo off
 wpeinit
@@ -50,18 +52,26 @@ echo [WIN11-PROVISION] Partitioning Disk %TARGET_DISK% as GPT (EFI + MSR + NTFS)
 ) > X:\part.txt
 diskpart /s X:\part.txt
 
-set INST_WIM=
+set INST_IMAGE=
+set INST_INDEX=
 for %%l in (C D E F G H I J K L) do (
-  if exist %%l:\sources\install.wim set INST_WIM=%%l:\sources\install.wim
+  if exist %%l:\sources\install.wim (
+    set INST_IMAGE=%%l:\sources\install.wim
+    set INST_INDEX=1
+  )
+  if exist %%l:\sources\install.esd (
+    set INST_IMAGE=%%l:\sources\install.esd
+    set INST_INDEX=6
+  )
 )
-if "%INST_WIM%"=="" (
-  echo [WIN11-PROVISION] ERROR: Could not find unsplit sources\install.wim!
+if "%INST_IMAGE%"=="" (
+  echo [WIN11-PROVISION] ERROR: Could not find sources\install.wim or install.esd!
   ping -n 30 127.0.0.1 >nul
   exit /b 1
 )
 
-echo [WIN11-PROVISION] Applying unsplit Windows 11 Pro ARM64 image (%INST_WIM%) to W:\ ...
-dism /Apply-Image /ImageFile:%INST_WIM% /Index:1 /ApplyDir:W:\
+echo [WIN11-PROVISION] Applying Windows 11 Pro ARM64 image (%INST_IMAGE%, index %INST_INDEX%) to W:\ ...
+dism /Apply-Image /ImageFile:%INST_IMAGE% /Index:%INST_INDEX% /ApplyDir:W:\
 if errorlevel 1 (
   echo [WIN11-PROVISION] ERROR: DISM Apply-Image failed!
   find /i "Error" X:\windows\Logs\DISM\dism.log
@@ -236,9 +246,34 @@ def build_two_partition_installer():
                 shutil.copytree(item, dest, dirs_exist_ok=True)
             else:
                 shutil.copy2(item, dest)
-        shutil.rmtree(stage_pe, ignore_errors=True)
 
-        make_custom_boot_wim(pe_root / "sources" / "boot.wim")
+        boot_wim = pe_root / "sources" / "boot.wim"
+        make_custom_boot_wim(boot_wim)
+
+        if ISO_ROOT.exists():
+            shutil.rmtree(ISO_ROOT)
+        iso_sources = ISO_ROOT / "sources"
+        iso_sources.mkdir(parents=True)
+        for item in stage_pe.iterdir():
+            dest = ISO_ROOT / item.name
+            if item.is_dir():
+                shutil.copytree(item, dest)
+            else:
+                shutil.copy2(item, dest)
+        shutil.copy2(boot_wim, iso_sources / "boot.wim")
+        os.link(ESD, iso_sources / "install.esd")
+        required_iso_files = (
+            ISO_ROOT / "efi" / "boot" / "bootaa64.efi",
+            ISO_ROOT / "efi" / "microsoft" / "boot" / "efisys.bin",
+            ISO_ROOT / "boot" / "boot.sdi",
+        )
+        missing_iso_files = [str(path.relative_to(ISO_ROOT)) for path in required_iso_files if not path.is_file()]
+        if missing_iso_files:
+            raise RuntimeError(
+                "The ESD is missing files required for an ARM64 bootable ISO: "
+                + ", ".join(missing_iso_files)
+            )
+        shutil.rmtree(stage_pe, ignore_errors=True)
 
         # Export unsplit Windows 11 Pro (Index 6) directly onto ExFAT WINWIM!
         (wim_root / "sources").mkdir(parents=True, exist_ok=True)
@@ -251,6 +286,45 @@ def build_two_partition_installer():
     old_dmg = WORK / "installer.dmg"
     if old_dmg.exists():
         old_dmg.unlink()
+
+
+def build_bootable_installer_iso():
+    if not ISO_ROOT.is_dir():
+        raise RuntimeError(f"Missing staged installer ISO contents: {ISO_ROOT}")
+
+    print("Creating a UEFI-bootable Windows 11 ARM64 installer ISO...", flush=True)
+    if ISO_PATH.exists():
+        ISO_PATH.unlink()
+    run([
+        "hdiutil", "makehybrid",
+        "-o", ISO_PATH,
+        "-iso", "-joliet", "-udf",
+        "-default-volume-name", "WIN11ARM64",
+        "-eltorito-boot", "efi/microsoft/boot/efisys.bin",
+        "-no-emul-boot",
+        "-eltorito-platform", "efi",
+        ISO_ROOT,
+    ])
+
+    if not ISO_PATH.is_file() or ISO_PATH.stat().st_size < 1_000_000_000:
+        raise RuntimeError(f"Installer ISO was not created or is unexpectedly small: {ISO_PATH}")
+    with ISO_PATH.open("rb") as iso:
+        iso.seek(32768)
+        if iso.read(5) != b"\x01CD001":
+            raise RuntimeError(f"Output is not a valid ISO 9660 image: {ISO_PATH}")
+        has_efi_boot_record = False
+        for sector in range(16, 64):
+            iso.seek(sector * 2048)
+            descriptor = iso.read(2048)
+            if (
+                descriptor[1:6] == b"CD001"
+                and b"EL TORITO SPECIFICATION" in descriptor[7:39]
+            ):
+                has_efi_boot_record = True
+                break
+    if not has_efi_boot_record:
+        raise RuntimeError(f"Installer ISO has no El Torito boot record: {ISO_PATH}")
+    shutil.rmtree(ISO_ROOT)
 
 
 def run_winvm_phase(phase_name: str, extra_args: list[str], screen_png: Path, max_minutes: int):
@@ -312,6 +386,8 @@ def main():
     # Phase 1: Boot WinPE -> partition -> DISM unsplit install.wim -> offline reg + unattend -> bcdboot -> wpeutil shutdown
     run_winvm_phase("phase1_dism", ["--disk1", str(INST_IMG)], WORK / "prov_phase1.png", max_minutes=40)
     shutil.copyfile(VARS_FD, WORK / "vars_post_dism.fd")
+    INST_IMG.unlink(missing_ok=True)
+    build_bootable_installer_iso()
 
     # Phase 2: Boot installed Windows 11 Pro ARM64 -> specialize -> reboot -> oobeSystem -> AutoLogon Ammaar -> clean shutdown
     run_winvm_phase("phase2_oobe", [], WORK / "prov_phase2.png", max_minutes=60)
