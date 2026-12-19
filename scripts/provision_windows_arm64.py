@@ -208,7 +208,8 @@ def build_two_partition_installer():
     print("Building 2-partition GPT installer (FAT32 WinPE + ExFAT unsplit install.wim)...", flush=True)
     INST_IMG.unlink(missing_ok=True)
     with open(INST_IMG, "wb") as f:
-        f.truncate(6400 * 1024 * 1024)
+        # Windows 11 Pro exports to a roughly 12 GiB WIM; leave room for filesystem overhead.
+        f.truncate(20 * 1024 * 1024 * 1024)
 
     out = subprocess.check_output(["hdiutil", "attach", "-imagekey", "diskimage-class=CRawDiskImage", "-nomount", str(INST_IMG)], text=True)
     whole_disk = out.strip().splitlines()[0].split()[0]
